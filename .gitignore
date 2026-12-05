@@ -1,0 +1,14 @@
+node_modules/
+**/node_modules/
+frontend/dist/
+backend/dist-server/
+backend/data/
+.vercel/
+coverage/
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
