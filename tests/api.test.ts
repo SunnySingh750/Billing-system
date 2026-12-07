@@ -191,6 +191,44 @@ test('3. Complete Product, Inventory, Purchase, POS Billing (Decimal), Credit, R
   assert.equal(wireRes.status, 201);
   const wireId = wireRes.data.id;
 
+  const uncategorizedProduct = await req<{ id: number; category_id: number | null }>('/api/catalog/products', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Uncategorized Product',
+      unit_id: feetUnit.id,
+      selling_price: 10,
+    }),
+  });
+  assert.equal(uncategorizedProduct.status, 201);
+  assert.equal(uncategorizedProduct.data.category_id, null);
+
+  const editedUncategorizedProduct = await req<{ category_id: number | null }>('/api/catalog/products/' + uncategorizedProduct.data.id, {
+    method: 'PUT',
+    body: JSON.stringify({
+      name: 'Edited Uncategorized Product',
+      unit_id: feetUnit.id,
+      selling_price: 12,
+    }),
+  });
+  assert.equal(editedUncategorizedProduct.status, 200);
+  assert.equal(editedUncategorizedProduct.data.category_id, null);
+
+  const invalidCategoryEdit = await req<{ error: string }>(`/api/catalog/products/${uncategorizedProduct.data.id}`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      name: 'Edited Uncategorized Product',
+      unit_id: feetUnit.id,
+      category_id: 999999,
+    }),
+  });
+  assert.equal(invalidCategoryEdit.status, 400);
+  assert.match(invalidCategoryEdit.data.error, /category does not exist/i);
+
+  const removeUncategorizedProduct = await req<{ ok: boolean }>(`/api/catalog/products/${uncategorizedProduct.data.id}`, {
+    method: 'DELETE',
+  });
+  assert.equal(removeUncategorizedProduct.status, 200);
+
   // Create Customer
   const custRes = await req<{ id: number }>('/api/parties/customers', {
     method: 'POST',

@@ -379,7 +379,26 @@ router.put('/products/:id', async (req, res) => {
   }
 
   const unitId = Number(body.unit_id ?? existing.unit_id);
-  const categoryId = body.category_id === null || body.category_id === '' ? null : Number(body.category_id ?? existing.category_id);
+  const categoryId =
+    body.category_id === undefined
+      ? existing.category_id == null
+        ? null
+        : Number(existing.category_id)
+      : body.category_id === null || body.category_id === ''
+        ? null
+        : Number(body.category_id);
+  if (categoryId !== null) {
+    if (!Number.isInteger(categoryId) || categoryId <= 0) {
+      res.status(400).json({ error: 'Selected category does not exist' });
+      return;
+    }
+    const category = await db.prepare('SELECT id FROM categories WHERE id = ?').get(categoryId);
+    if (!category) {
+      res.status(400).json({ error: 'Selected category does not exist' });
+      return;
+    }
+  }
+
   const unit = await db.prepare('SELECT id, name, allow_decimal FROM units WHERE id = ?').get(unitId) as
     | { id: number; name: string; allow_decimal: number }
     | undefined;
