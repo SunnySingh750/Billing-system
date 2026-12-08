@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Search, Eye, Ban, Pencil, Trash2, ArchiveRestore } from 'lucide-react';
+import { Search, Eye, Ban, Pencil, Trash2 } from 'lucide-react';
 import { api, formatCurrency, formatDateTime } from '../lib/api';
 import { Sale } from '../types';
 import { useAuth } from '../context/AuthContext';
@@ -15,7 +15,6 @@ export default function SalesHistoryPage() {
 
   const [sales, setSales] = useState<Sale[]>([]);
   const [search, setSearch] = useState('');
-  const [showArchived, setShowArchived] = useState(false);
   const [selectedSale, setSelectedSale] = useState<Sale | null>(null);
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Sale | null>(null);
@@ -27,14 +26,13 @@ export default function SalesHistoryPage() {
     try {
       const params = new URLSearchParams();
       if (search.trim()) params.set('search', search.trim());
-      if (showArchived) params.set('archivedOnly', 'true');
       const query = params.toString();
       const rows = await api<Sale[]>(`/api/sales${query ? `?${query}` : ''}`);
       setSales(rows);
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Failed to load bills', 'error');
     }
-  }, [search, showArchived, showToast]);
+  }, [search, showToast]);
 
   useEffect(() => {
     loadSales();
@@ -87,10 +85,7 @@ export default function SalesHistoryPage() {
   const handleDeleteSale = async () => {
     if (!deleteTarget) return;
     setDeleting(true);
-    const successMessage =
-      deleteTarget.status === 'completed'
-        ? `Bill ${deleteTarget.invoice_number} voided and archived`
-        : `Bill ${deleteTarget.invoice_number} archived`;
+    const successMessage = `Bill ${deleteTarget.invoice_number} permanently deleted`;
     try {
       await api(`/api/sales/${deleteTarget.id}`, { method: 'DELETE' });
       showToast(successMessage, 'success');
@@ -99,12 +94,11 @@ export default function SalesHistoryPage() {
     } catch (err: unknown) {
       if (err instanceof TypeError) {
         const params = new URLSearchParams({
-          archivedOnly: 'true',
           search: deleteTarget.invoice_number,
         });
         try {
-          const archivedSales = await api<Sale[]>(`/api/sales?${params.toString()}`);
-          if (archivedSales.some((sale) => sale.id === deleteTarget.id)) {
+          const matchingSales = await api<Sale[]>(`/api/sales?${params.toString()}`);
+          if (!matchingSales.some((sale) => sale.id === deleteTarget.id)) {
             showToast(successMessage, 'success');
             setDeleteTarget(null);
             loadSales();
@@ -126,32 +120,13 @@ export default function SalesHistoryPage() {
     }
   };
 
-  const restoreSale = async (sale: Sale) => {
-    try {
-      await api(`/api/sales/${sale.id}/restore`, { method: 'POST' });
-      showToast(`Bill ${sale.invoice_number} restored to history`, 'success');
-      loadSales();
-    } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Failed to restore bill', 'error');
-    }
-  };
-
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Bills History</h1>
-          <p className="text-xs text-slate-500">View bills, edit eligible invoices, and safely archive records</p>
+          <p className="text-xs text-slate-500">View and manage bills</p>
         </div>
-        {user?.role === 'owner' && (
-          <button
-            type="button"
-            onClick={() => setShowArchived((value) => !value)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            {showArchived ? 'Hide archived bills' : 'Show archived bills'}
-          </button>
-        )}
       </div>
 
       <div className="relative">
@@ -183,7 +158,7 @@ export default function SalesHistoryPage() {
               {sales.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
-                    {showArchived ? 'No archived bills found.' : 'No bills generated yet.'}
+                    No bills generated yet.
                   </td>
                 </tr>
               ) : (
@@ -207,7 +182,6 @@ export default function SalesHistoryPage() {
                           Completed
                         </span>
                       )}
-                      {s.archived_at && <div className="mt-1 text-[10px] font-medium text-slate-400">Archived</div>}
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex items-center gap-1">
@@ -218,7 +192,7 @@ export default function SalesHistoryPage() {
                         >
                           <Eye className="h-4 w-4" />
                         </button>
-                        {!s.archived_at && s.status === 'completed' && Number(s.return_count || 0) === 0 && (
+                        {s.status === 'completed' && Number(s.return_count || 0) === 0 && (
                           <button
                             onClick={() => openEdit(s.id)}
                             className="rounded-lg p-1.5 text-blue-600 hover:bg-blue-50"
@@ -228,7 +202,7 @@ export default function SalesHistoryPage() {
                             <Pencil className="h-4 w-4" />
                           </button>
                         )}
-                        {!s.archived_at && (s.status !== 'completed' || Number(s.return_count || 0) > 0) && (
+                        {(s.status !== 'completed' || Number(s.return_count || 0) > 0) && (
                           <button
                             type="button"
                             disabled
@@ -239,7 +213,7 @@ export default function SalesHistoryPage() {
                             <Pencil className="h-4 w-4" />
                           </button>
                         )}
-                        {!s.archived_at && s.status === 'completed' && (
+                        {s.status === 'completed' && (
                           <button
                             onClick={() => setCancelTarget(s)}
                             className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
@@ -249,25 +223,14 @@ export default function SalesHistoryPage() {
                           </button>
                         )}
                         {user?.role === 'owner' && (
-                          s.archived_at ? (
-                            <button
-                              onClick={() => restoreSale(s)}
-                              className="rounded-lg p-1.5 text-emerald-700 hover:bg-emerald-50"
-                              title="Restore Bill"
-                              aria-label={`Restore bill ${s.invoice_number}`}
-                            >
-                              <ArchiveRestore className="h-4 w-4" />
-                            </button>
-                          ) : (
-                            <button
-                              onClick={() => setDeleteTarget(s)}
-                              className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
-                              title="Delete / Archive Bill"
-                              aria-label={`Delete bill ${s.invoice_number}`}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          )
+                          <button
+                            onClick={() => setDeleteTarget(s)}
+                            className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
+                            title="Delete Bill Permanently"
+                            aria-label={`Delete bill ${s.invoice_number}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
                         )}
                       </div>
                     </td>
@@ -305,13 +268,13 @@ export default function SalesHistoryPage() {
       />
       <ConfirmModal
         open={!!deleteTarget}
-        title={deleteTarget?.status === 'completed' ? 'Void & Archive Bill' : 'Archive Bill'}
+        title="Delete Bill Permanently"
         message={
           deleteTarget?.status === 'completed'
-            ? `Void bill ${deleteTarget.invoice_number}? Stock will be restored, and the bill will be hidden from the normal history. The record remains available in archived bills.`
-            : `Archive cancelled bill ${deleteTarget?.invoice_number}? It will be hidden from normal history but retained in records and can be restored.`
+            ? `Permanently delete bill ${deleteTarget.invoice_number}? Stock will be restored for items not already returned, and linked returns, payments, and stock movements will be removed. This cannot be undone.`
+            : `Permanently delete cancelled bill ${deleteTarget?.invoice_number} and its linked records? Stock was restored when the bill was cancelled. This cannot be undone.`
         }
-        confirmLabel="Delete / Archive"
+        confirmLabel="Delete Permanently"
         loading={deleting}
         onConfirm={handleDeleteSale}
         onCancel={() => setDeleteTarget(null)}

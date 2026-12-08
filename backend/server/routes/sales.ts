@@ -7,16 +7,11 @@ const router = Router();
 router.use(requireAuth);
 
 router.get('/', async (req, res) => {
-  const { search = '', customerId, status, paymentStatus, from, to, limit = '200', includeArchived, archivedOnly } = req.query;
+  const { search = '', customerId, status, paymentStatus, from, to, limit = '200' } = req.query;
   const db = getDb();
 
   const conditions: string[] = [];
   const params: Array<string | number> = [];
-  if (archivedOnly === 'true') {
-    conditions.push('EXISTS (SELECT 1 FROM archived_sales ars WHERE ars.sale_id = s.id)');
-  } else if (includeArchived !== 'true') {
-    conditions.push('NOT EXISTS (SELECT 1 FROM archived_sales ars WHERE ars.sale_id = s.id)');
-  }
 
   if (customerId) {
     conditions.push('s.customer_id = ?');
@@ -52,8 +47,7 @@ router.get('/', async (req, res) => {
     .prepare(
       `SELECT s.*,
               CAST((SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id) AS INTEGER) as item_count,
-              CAST((SELECT COUNT(*) FROM returns r WHERE r.sale_id = s.id) AS INTEGER) as return_count,
-              (SELECT archived_at FROM archived_sales ars WHERE ars.sale_id = s.id) as archived_at
+              CAST((SELECT COUNT(*) FROM returns r WHERE r.sale_id = s.id) AS INTEGER) as return_count
        FROM sales s
        ${whereSql}
        ORDER BY s.id DESC
@@ -150,9 +144,6 @@ router.put('/:id', async (req: AuthRequest, res) => {
         count: number;
       }).count;
       if (returnCount > 0) throw new Error('RETURNS_EXIST');
-      const isArchived = await db.prepare('SELECT sale_id FROM archived_sales WHERE sale_id = ?').get(id);
-      if (isArchived) throw new Error('ARCHIVED');
-
       const previousItems = await db.prepare('SELECT product_id, quantity, selling_price FROM sale_items WHERE sale_id = ?').all(id) as Array<{
         product_id: number;
         quantity: number;
@@ -373,10 +364,6 @@ router.put('/:id', async (req: AuthRequest, res) => {
     }
     if (message === 'RETURNS_EXIST') {
       res.status(400).json({ error: 'Bills with returns cannot be edited' });
-      return;
-    }
-    if (message === 'ARCHIVED') {
-      res.status(400).json({ error: 'Archived bills cannot be edited; restore the bill first' });
       return;
     }
     res.status(400).json({ error: message });
@@ -798,23 +785,58 @@ router.delete('/:id', requireOwner, async (req: AuthRequest, res) => {
   }
   const db = getDb();
   try {
-    const sale = await db.prepare('SELECT id, status FROM sales WHERE id = ?').get(id) as
-      | { id: number; status: string }
-      | undefined;
-    if (!sale) {
-      res.status(404).json({ error: 'Invoice not found' });
-      return;
-    }
-    if (sale.status === 'completed') {
-      await cancelSale(db, id, 'Bill deleted from history', 'Cash', req.user!.id, true);
-    } else {
-      await withTransaction(db, async () => {
-        await db.prepare(
-          'INSERT INTO archived_sales (sale_id, archived_by) VALUES (?, ?) ON CONFLICT (sale_id) DO NOTHING'
-        ).run(id, req.user!.id);
-      });
-    }
-    res.json({ ok: true, archived: true });
+    await withTransaction(db, async () => {
+      const sale = await db.prepare('SELECT id, status, invoice_number FROM sales WHERE id = ?').get(id) as
+        | { id: number; status: string; invoice_number: string }
+        | undefined;
+      if (!sale) throw new Error('NOT_FOUND');
+
+      const saleItems = await db.prepare(
+        'SELECT product_id, SUM(quantity) as quantity FROM sale_items WHERE sale_id = ? GROUP BY product_id'
+      ).all(id) as Array<{ product_id: number; quantity: number }>;
+
+      if (sale.status === 'completed') {
+        const returnedItems = await db.prepare(
+          `SELECT ri.product_id, SUM(ri.quantity) as quantity
+           FROM return_items ri
+           JOIN returns r ON r.id = ri.return_id
+           WHERE r.sale_id = ? AND r.return_type = 'sale_return'
+           GROUP BY ri.product_id`
+        ).all(id) as Array<{ product_id: number; quantity: number }>;
+        const returnedQuantities = new Map(returnedItems.map((item) => [item.product_id, roundQty(item.quantity)]));
+
+        for (const item of saleItems) {
+          const quantityToRestore = roundQty(Math.max(0, item.quantity - (returnedQuantities.get(item.product_id) ?? 0)));
+          if (quantityToRestore <= 0) continue;
+
+          const product = await db.prepare('SELECT available_qty FROM products WHERE id = ?').get(item.product_id) as
+            | { available_qty: number }
+            | undefined;
+          if (!product) throw new Error(`Product ${item.product_id} for bill ${sale.invoice_number} was not found`);
+          await db.prepare(
+            "UPDATE products SET available_qty = ?, updated_at = datetime('now', 'localtime') WHERE id = ?"
+          ).run(roundQty(product.available_qty + quantityToRestore), item.product_id);
+        }
+      }
+
+      await db.prepare("DELETE FROM payments WHERE reference_type = 'sale' AND reference_id = ?").run(id);
+      await db.prepare(
+        `DELETE FROM payments
+         WHERE reference_type = 'refund'
+           AND (reference_id IN (SELECT id FROM returns WHERE sale_id = ?) OR notes = ?)`
+      ).run(id, `Refund on cancelled invoice ${sale.invoice_number}`);
+      await db.prepare(
+        "DELETE FROM stock_movements WHERE reference_type = 'sale' AND reference_id = ?"
+      ).run(id);
+      await db.prepare(
+        `DELETE FROM stock_movements
+         WHERE reference_type = 'return'
+           AND reference_id IN (SELECT id FROM returns WHERE sale_id = ?)`
+      ).run(id);
+      await db.prepare('DELETE FROM returns WHERE sale_id = ?').run(id);
+      await db.prepare('DELETE FROM sales WHERE id = ?').run(id);
+    });
+    res.json({ ok: true, deleted: true });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Failed to delete bill';
     if (message === 'NOT_FOUND') {
@@ -825,29 +847,12 @@ router.delete('/:id', requireOwner, async (req: AuthRequest, res) => {
   }
 });
 
-router.post('/:id/restore', requireOwner, async (req, res) => {
-  const id = Number(req.params.id);
-  if (!Number.isInteger(id) || id <= 0) {
-    res.status(400).json({ error: 'Invalid invoice ID' });
-    return;
-  }
-  const db = getDb();
-  const sale = await db.prepare('SELECT id FROM sales WHERE id = ?').get(id);
-  if (!sale) {
-    res.status(404).json({ error: 'Invoice not found' });
-    return;
-  }
-  const result = await db.prepare('DELETE FROM archived_sales WHERE sale_id = ?').run(id);
-  res.json({ ok: true, restored: result.changes > 0 });
-});
-
 async function cancelSale(
   db: Database,
   id: number,
   reason: string,
   refundMethod: string,
-  userId: number,
-  archive = false
+  userId: number
 ) {
   return withTransaction(db, async () => {
     const sale = await db.prepare('SELECT * FROM sales WHERE id = ?').get(id) as
@@ -972,12 +977,6 @@ async function cancelSale(
         `Refund on cancelled invoice ${sale.invoice_number}`,
         userId
       );
-    }
-
-    if (archive) {
-      await db.prepare(
-        'INSERT INTO archived_sales (sale_id, archived_by) VALUES (?, ?) ON CONFLICT (sale_id) DO NOTHING'
-      ).run(id, userId);
     }
 
     return db.prepare('SELECT * FROM sales WHERE id = ?').get(id);

@@ -8,7 +8,7 @@ process.env.DB_PATH = ':memory:';
 process.env.JWT_SECRET = 'test-secret';
 
 import { createApp } from '../backend/server/index';
-import { closeDb, getPostgresSchemaSql, translatePostgresSql } from '../backend/server/db';
+import { closeDb, getDb, getPostgresSchemaSql, translatePostgresSql } from '../backend/server/db';
 import { isUniqueConstraintError } from '../backend/server/utils/errors';
 import vercelHandler from '../api/index';
 
@@ -492,7 +492,18 @@ test('Unique constraint detection handles SQLite and PostgreSQL errors', () => {
 test('PostgreSQL adapter translates query syntax and schema', () => {
   assert.equal(
     translatePostgresSql('INSERT OR IGNORE INTO units (name, symbol) VALUES (?, ?)', true),
-    'INSERT INTO units (name, symbol) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id'
+    'INSERT INTO units (name, symbol) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING *'
+  );
+  assert.equal(
+    translatePostgresSql('INSERT INTO archived_sales (sale_id, archived_by) VALUES (?, ?)', true),
+    'INSERT INTO archived_sales (sale_id, archived_by) VALUES ($1, $2) RETURNING *'
+  );
+  assert.equal(
+    translatePostgresSql(
+      'INSERT INTO stock_movements (product_id, quantity_change) VALUES (?, ?)',
+      true
+    ),
+    'INSERT INTO stock_movements (product_id, quantity_change) VALUES ($1, $2) RETURNING *'
   );
   assert.equal(
     translatePostgresSql(
@@ -512,7 +523,7 @@ test('PostgreSQL adapter translates query syntax and schema', () => {
   assert.doesNotMatch(schema, /AUTOINCREMENT|COLLATE NOCASE/);
 });
 
-test('Bills can be safely edited, voided, archived, and restored', async () => {
+test('Bills can be safely edited and permanently deleted with related records', async () => {
   const units = await req<Array<{ id: number; name: string }>>('/api/catalog/units');
   const piece = units.data.find((unit) => unit.name === 'Piece')!;
   const product = await req<{ id: number }>('/api/catalog/products', {
@@ -531,8 +542,8 @@ test('Bills can be safely edited, voided, archived, and restored', async () => {
     method: 'POST',
     body: JSON.stringify({
       customer_name: 'History Edit Test Customer',
-      payment_method: 'Credit / Udhar',
-      paid_amount: 0,
+      payment_method: 'Cash',
+      paid_amount: 20,
       gst_enabled: false,
       items: [{ product_id: product.data.id, quantity: 2, selling_price: 10 }],
     }),
@@ -554,7 +565,7 @@ test('Bills can be safely edited, voided, archived, and restored', async () => {
   );
   assert.equal(edited.status, 200);
   assert.equal(edited.data.grand_total, 34);
-  assert.equal(edited.data.balance_due, 34);
+  assert.equal(edited.data.balance_due, 14);
   assert.equal(edited.data.items[0].quantity, 3);
 
   const stockAfterEdit = await req<{ available_qty: number }>(`/api/catalog/products/${product.data.id}`);
@@ -571,33 +582,87 @@ test('Bills can be safely edited, voided, archived, and restored', async () => {
   const stockAfterRejectedEdit = await req<{ available_qty: number }>(`/api/catalog/products/${product.data.id}`);
   assert.equal(stockAfterRejectedEdit.data.available_qty, 7);
 
-  const archived = await req<{ archived: boolean }>(`/api/sales/${sale.data.id}`, { method: 'DELETE' });
-  assert.equal(archived.status, 200);
-  assert.equal(archived.data.archived, true);
-  const stockAfterVoid = await req<{ available_qty: number }>(`/api/catalog/products/${product.data.id}`);
-  assert.equal(stockAfterVoid.data.available_qty, 10);
+  const saleReturn = await req<{ id: number }>('/api/returns/sale', {
+    method: 'POST',
+    body: JSON.stringify({
+      sale_id: sale.data.id,
+      items: [{ product_id: product.data.id, quantity: 2 }],
+    }),
+  });
+  assert.equal(saleReturn.status, 201);
+  const linkedRefund = await getDb().prepare(
+    "SELECT COUNT(*) as count FROM payments WHERE reference_type = 'refund' AND reference_id = ?"
+  ).get<{ count: number }>(saleReturn.data.id);
+  assert.equal(linkedRefund?.count, 1);
+  const stockAfterReturn = await req<{ available_qty: number }>(`/api/catalog/products/${product.data.id}`);
+  assert.equal(stockAfterReturn.data.available_qty, 9);
 
-  const hidden = await req<Array<{ id: number }>>(`/api/sales?search=${encodeURIComponent(sale.data.invoice_number)}`);
-  assert.equal(hidden.data.length, 0);
-  const archivedRows = await req<Array<{ id: number; status: string; archived_at: string }>>(
-    `/api/sales?archivedOnly=true&search=${encodeURIComponent(sale.data.invoice_number)}`
-  );
-  assert.equal(archivedRows.data.length, 1);
-  assert.equal(archivedRows.data[0].status, 'cancelled');
-  assert.ok(archivedRows.data[0].archived_at);
-
-  const restored = await req<{ restored: boolean }>(`/api/sales/${sale.data.id}/restore`, { method: 'POST' });
-  assert.equal(restored.status, 200);
-  assert.equal(restored.data.restored, true);
-  const visibleAgain = await req<Array<{ id: number }>>(
+  const deleted = await req<{ deleted: boolean }>(`/api/sales/${sale.data.id}`, { method: 'DELETE' });
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.data.deleted, true);
+  const stockAfterDelete = await req<{ available_qty: number }>(`/api/catalog/products/${product.data.id}`);
+  assert.equal(stockAfterDelete.data.available_qty, 10);
+  const deletedSale = await getDb().prepare('SELECT id FROM sales WHERE id = ?').get(sale.data.id);
+  assert.equal(deletedSale, undefined);
+  const remainingReturns = await getDb().prepare('SELECT COUNT(*) as count FROM returns WHERE sale_id = ?')
+    .get<{ count: number }>(sale.data.id);
+  assert.equal(remainingReturns?.count, 0);
+  const remainingPayments = await getDb().prepare(
+    "SELECT COUNT(*) as count FROM payments WHERE notes LIKE ?"
+  ).get<{ count: number }>(`%${sale.data.invoice_number}%`);
+  assert.equal(remainingPayments?.count, 0);
+  const remainingSaleMovements = await getDb().prepare(
+    "SELECT COUNT(*) as count FROM stock_movements WHERE reference_type = 'sale' AND reference_id = ?"
+  ).get<{ count: number }>(sale.data.id);
+  assert.equal(remainingSaleMovements?.count, 0);
+  const remainingReturnMovements = await getDb().prepare(
+    "SELECT COUNT(*) as count FROM stock_movements WHERE reference_type = 'return' AND reference_id = ?"
+  ).get<{ count: number }>(saleReturn.data.id);
+  assert.equal(remainingReturnMovements?.count, 0);
+  const removedFromHistory = await req<Array<{ id: number }>>(
     `/api/sales?search=${encodeURIComponent(sale.data.invoice_number)}`
   );
-  assert.equal(visibleAgain.data.length, 1);
+  assert.equal(removedFromHistory.data.length, 0);
 
-  const editCancelled = await req<{ error: string }>(`/api/sales/${sale.data.id}`, {
-    method: 'PUT',
-    body: JSON.stringify({ items: [{ product_id: product.data.id, quantity: 1, selling_price: 1 }] }),
+  const cancelledSale = await req<{ id: number }>('/api/sales', {
+    method: 'POST',
+    body: JSON.stringify({
+      customer_name: 'Cancelled Delete Test Customer',
+      payment_method: 'Cash',
+      paid_amount: 10,
+      gst_enabled: false,
+      items: [{ product_id: product.data.id, quantity: 1, selling_price: 10 }],
+    }),
   });
-  assert.equal(editCancelled.status, 400);
-  assert.match(editCancelled.data.error, /Cancelled bills cannot be edited/);
+  assert.equal(cancelledSale.status, 201);
+  const cancelled = await req(`/api/sales/${cancelledSale.data.id}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({ reason: 'Test cancellation', refund_method: 'Cash' }),
+  });
+  assert.equal(cancelled.status, 200);
+  const stockAfterCancel = await req<{ available_qty: number }>(`/api/catalog/products/${product.data.id}`);
+  assert.equal(stockAfterCancel.data.available_qty, 10);
+  const cancellationRefund = await getDb().prepare(
+    "SELECT COUNT(*) as count FROM payments WHERE notes = ?"
+  ).get<{ count: number }>(`Refund on cancelled invoice ${cancelledSale.data.invoice_number}`);
+  assert.equal(cancellationRefund?.count, 1);
+  await getDb().prepare('INSERT INTO archived_sales (sale_id) VALUES (?)').run(cancelledSale.data.id);
+  const legacyArchivedBill = await req<Array<{ id: number }>>(
+    `/api/sales?search=${encodeURIComponent(cancelledSale.data.invoice_number)}`
+  );
+  assert.equal(legacyArchivedBill.data.length, 1);
+  assert.equal(legacyArchivedBill.data[0].id, cancelledSale.data.id);
+
+  const deletedCancelledSale = await req<{ deleted: boolean }>(
+    `/api/sales/${cancelledSale.data.id}`,
+    { method: 'DELETE' }
+  );
+  assert.equal(deletedCancelledSale.status, 200);
+  assert.equal(deletedCancelledSale.data.deleted, true);
+  const stockAfterCancelledDelete = await req<{ available_qty: number }>(`/api/catalog/products/${product.data.id}`);
+  assert.equal(stockAfterCancelledDelete.data.available_qty, 10);
+  const removedCancellationRefund = await getDb().prepare(
+    "SELECT COUNT(*) as count FROM payments WHERE notes = ?"
+  ).get<{ count: number }>(`Refund on cancelled invoice ${cancelledSale.data.invoice_number}`);
+  assert.equal(removedCancellationRefund?.count, 0);
 });

@@ -145,7 +145,6 @@ export interface Sale {
   payment_status: 'paid' | 'partial' | 'unpaid';
   status: 'completed' | 'cancelled';
   return_count?: number;
-  archived_at?: string | null;
   cancel_reason?: string;
   cancelled_at?: string;
   notes?: string;

@@ -231,7 +231,7 @@ export function translatePostgresSql(sql: string, returningId = false): string {
     query += ' ON CONFLICT DO NOTHING';
   }
   if (returningId && /^INSERT\b/i.test(query) && !/\bRETURNING\b/i.test(query)) {
-    query += ' RETURNING id';
+    query += ' RETURNING *';
   }
   return query;
 }
