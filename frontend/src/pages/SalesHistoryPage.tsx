@@ -87,17 +87,39 @@ export default function SalesHistoryPage() {
   const handleDeleteSale = async () => {
     if (!deleteTarget) return;
     setDeleting(true);
+    const successMessage =
+      deleteTarget.status === 'completed'
+        ? `Bill ${deleteTarget.invoice_number} voided and archived`
+        : `Bill ${deleteTarget.invoice_number} archived`;
     try {
       await api(`/api/sales/${deleteTarget.id}`, { method: 'DELETE' });
-      showToast(
-        deleteTarget.status === 'completed'
-          ? `Bill ${deleteTarget.invoice_number} voided and archived`
-          : `Bill ${deleteTarget.invoice_number} archived`,
-        'success'
-      );
+      showToast(successMessage, 'success');
       setDeleteTarget(null);
       loadSales();
     } catch (err: unknown) {
+      if (err instanceof TypeError) {
+        const params = new URLSearchParams({
+          archivedOnly: 'true',
+          search: deleteTarget.invoice_number,
+        });
+        try {
+          const archivedSales = await api<Sale[]>(`/api/sales?${params.toString()}`);
+          if (archivedSales.some((sale) => sale.id === deleteTarget.id)) {
+            showToast(successMessage, 'success');
+            setDeleteTarget(null);
+            loadSales();
+            return;
+          }
+        } catch (verificationError: unknown) {
+          showToast(
+            verificationError instanceof Error
+              ? `Could not confirm bill status: ${verificationError.message}`
+              : 'Could not confirm bill status',
+            'error'
+          );
+          return;
+        }
+      }
       showToast(err instanceof Error ? err.message : 'Failed to delete bill', 'error');
     } finally {
       setDeleting(false);
