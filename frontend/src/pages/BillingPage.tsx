@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Search, Plus, Trash2, CheckCircle2, RotateCcw } from 'lucide-react';
 import { api, formatCurrency, formatQty } from '../lib/api';
 import { Product, Sale } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import InvoiceModal from '../components/InvoiceModal';
+import EditSaleModal from '../components/EditSaleModal';
 
 interface CartItem {
   product: Product;
@@ -23,6 +24,7 @@ export default function BillingPage() {
 
   const [products, setProducts] = useState<Product[]>([]);
   const [search, setSearch] = useState('');
+  const productSearchRef = useRef<HTMLInputElement>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
 
   const [customerName, setCustomerName] = useState('');
@@ -33,6 +35,7 @@ export default function BillingPage() {
   const [idempotencyKey, setIdempotencyKey] = useState(makeIdempotencyKey);
   const [submitting, setSubmitting] = useState(false);
   const [generatedSale, setGeneratedSale] = useState<Sale | null>(null);
+  const [editingSale, setEditingSale] = useState<Sale | null>(null);
 
   const loadProducts = useCallback(async () => {
     try {
@@ -139,6 +142,17 @@ export default function BillingPage() {
     }
   };
 
+  const handleEditGeneratedSale = async () => {
+    if (!generatedSale) return;
+    try {
+      const fullSale = await api<Sale>(`/api/sales/${generatedSale.id}`);
+      setGeneratedSale(null);
+      setEditingSale(fullSale);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Failed to load bill for editing', 'error');
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -164,6 +178,7 @@ export default function BillingPage() {
             <input
               type="text"
               autoFocus
+              ref={productSearchRef}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search products..."
@@ -227,6 +242,16 @@ export default function BillingPage() {
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+            <div className="mb-2 flex items-center justify-between">
+              <h2 className="text-sm font-bold text-slate-800">Bill items</h2>
+              <button
+                type="button"
+                onClick={() => productSearchRef.current?.focus()}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add item
+              </button>
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
@@ -347,7 +372,24 @@ export default function BillingPage() {
       </div>
 
       {generatedSale && settings && (
-        <InvoiceModal sale={generatedSale} settings={settings} onClose={() => setGeneratedSale(null)} />
+        <InvoiceModal
+          sale={generatedSale}
+          settings={settings}
+          onClose={() => setGeneratedSale(null)}
+          onEdit={handleEditGeneratedSale}
+        />
+      )}
+      {editingSale && (
+        <EditSaleModal
+          sale={editingSale}
+          currencySymbol={sym}
+          onClose={() => setEditingSale(null)}
+          onSaved={(updatedSale) => {
+            setEditingSale(null);
+            setGeneratedSale(updatedSale);
+            loadProducts();
+          }}
+        />
       )}
     </div>
   );

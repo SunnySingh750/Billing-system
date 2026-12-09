@@ -8,7 +8,7 @@ interface EditSaleModalProps {
   sale: Sale;
   currencySymbol: string;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (updatedSale: Sale) => void;
 }
 
 interface EditableItem {
@@ -75,7 +75,7 @@ export default function EditSaleModal({ sale, currencySymbol, onClose, onSaved }
 
     setSaving(true);
     try {
-      await api(`/api/sales/${sale.id}`, {
+      const updatedSale = await api<Sale>(`/api/sales/${sale.id}`, {
         method: 'PUT',
         body: JSON.stringify({
           customer_name: customerName,
@@ -93,7 +93,7 @@ export default function EditSaleModal({ sale, currencySymbol, onClose, onSaved }
         }),
       });
       showToast(`Bill ${sale.invoice_number} updated`, 'success');
-      onSaved();
+      onSaved(updatedSale);
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Failed to update bill', 'error');
     } finally {

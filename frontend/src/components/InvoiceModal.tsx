@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Printer, Download, MessageCircle, X, FileText, Receipt } from 'lucide-react';
+import { Printer, Download, MessageCircle, X, FileText, Receipt, Pencil, Plus } from 'lucide-react';
 import { Sale, ShopSettings } from '../types';
 import { formatCurrency, formatDateTime, formatQty } from '../lib/api';
 import { buildInvoicePdf, shareInvoiceOnWhatsApp } from '../lib/invoicePdf';
@@ -9,9 +9,10 @@ interface InvoiceModalProps {
   sale: Sale | null;
   settings: ShopSettings;
   onClose: () => void;
+  onEdit?: () => void;
 }
 
-export default function InvoiceModal({ sale, settings, onClose }: InvoiceModalProps) {
+export default function InvoiceModal({ sale, settings, onClose, onEdit }: InvoiceModalProps) {
   const { showToast } = useToast();
   const [format, setFormat] = useState<'a4' | '80mm' | '58mm'>(settings.default_print_format || 'a4');
   const [waPhone, setWaPhone] = useState(sale?.customer_whatsapp || sale?.customer_phone || '');
@@ -83,6 +84,15 @@ export default function InvoiceModal({ sale, settings, onClose }: InvoiceModalPr
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onEdit && (
+              <button
+                type="button"
+                onClick={onEdit}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+              >
+                <Pencil className="h-4 w-4" /> Edit Bill
+              </button>
+            )}
             <button
               type="button"
               onClick={handlePrint}
@@ -225,6 +235,18 @@ export default function InvoiceModal({ sale, settings, onClose }: InvoiceModalPr
                   </tbody>
                 </table>
 
+                {onEdit && (
+                  <div className="no-print mt-2 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={onEdit}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add product
+                    </button>
+                  </div>
+                )}
+
                 <div className="mt-4 flex justify-end">
                   <div className="w-64 space-y-1.5 text-xs">
                     <div className="flex justify-between">
@@ -312,6 +334,18 @@ export default function InvoiceModal({ sale, settings, onClose }: InvoiceModalPr
                     ))}
                   </tbody>
                 </table>
+
+                {onEdit && (
+                  <div className="no-print mt-2 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={onEdit}
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Plus className="h-3 w-3" /> Add product
+                    </button>
+                  </div>
+                )}
 
                 <div className="mt-2 border-t border-dashed border-slate-400 pt-1.5 space-y-0.5 text-[10px]">
                   <div className="flex justify-between">
