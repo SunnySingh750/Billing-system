@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { Product, Sale } from '../types';
@@ -12,6 +12,7 @@ interface EditSaleModalProps {
 }
 
 interface EditableItem {
+  rowKey: string;
   product_id: number;
   quantity: string;
   selling_price: string;
@@ -21,11 +22,86 @@ interface EditableItem {
   unit_allow_decimal: number;
 }
 
+interface ProductPickerProps {
+  item: EditableItem;
+  products: Product[];
+  onSelect: (product: Product) => void;
+  onClear: () => void;
+}
+
+function ProductPicker({ item, products, onSelect, onClear }: ProductPickerProps) {
+  const [query, setQuery] = useState(item.product_name);
+  const [open, setOpen] = useState(false);
+  const filteredProducts = useMemo(() => {
+    const search = query.trim().toLowerCase();
+    if (!search) return products;
+    return products.filter((product) =>
+      product.name.toLowerCase().includes(search) ||
+      product.product_code.toLowerCase().includes(search) ||
+      product.barcode?.toLowerCase().includes(search)
+    );
+  }, [products, query]);
+
+  return (
+    <div className="relative min-w-0">
+      <input
+        type="text"
+        required
+        role="combobox"
+        aria-label="Search product"
+        aria-expanded={open}
+        aria-autocomplete="list"
+        value={query}
+        placeholder="Search products..."
+        onFocus={(event) => {
+          event.currentTarget.select();
+          setOpen(true);
+        }}
+        onChange={(event) => {
+          setQuery(event.target.value);
+          setOpen(true);
+          if (item.product_id > 0) onClear();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') setOpen(false);
+        }}
+        className="w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"
+      />
+      {open && (
+        <div role="listbox" className="absolute left-0 right-0 top-full z-20 mt-1 max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+          {filteredProducts.length === 0 ? (
+            <div className="px-3 py-2 text-sm text-slate-500">No products found</div>
+          ) : filteredProducts.map((product) => (
+            <button
+              key={product.id}
+              type="button"
+              role="option"
+              aria-selected={product.id === item.product_id}
+              disabled={!product.is_active && product.id !== item.product_id}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                onSelect(product);
+                setQuery(product.name);
+                setOpen(false);
+              }}
+              className="block w-full px-3 py-2 text-left text-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {product.name} · {product.product_code}{product.is_active ? '' : ' (inactive)'}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function EditSaleModal({ sale, currencySymbol, onClose, onSaved }: EditSaleModalProps) {
   const { showToast } = useToast();
   const [products, setProducts] = useState<Product[]>([]);
+  const nextItemKey = React.useRef(sale.items?.length ?? 0);
   const [items, setItems] = useState<EditableItem[]>(
-    (sale.items || []).map((item) => ({
+    (sale.items || []).map((item, index) => ({
+      rowKey: String(index),
       product_id: item.product_id,
       quantity: String(item.quantity),
       selling_price: String(item.selling_price),
@@ -70,6 +146,10 @@ export default function EditSaleModal({ sale, currencySymbol, onClose, onSaved }
     event.preventDefault();
     if (items.some((item) => item.product_id <= 0 || !Number(item.quantity) || Number(item.quantity) <= 0)) {
       showToast('Choose a product and enter a valid quantity for every row', 'error');
+      return;
+    }
+    if (items.some((item) => !item.unit_allow_decimal && !Number.isInteger(Number(item.quantity)))) {
+      showToast('Enter a whole number quantity for products that do not allow decimal units', 'error');
       return;
     }
 
@@ -128,32 +208,25 @@ export default function EditSaleModal({ sale, currencySymbol, onClose, onSaved }
 
           <div className="space-y-2">
             {items.map((item, index) => (
-              <div key={`${item.product_id}-${index}`} className="grid gap-2 rounded-xl border border-slate-200 p-3 sm:grid-cols-[minmax(0,1fr)_100px_125px_36px]">
-                <select
-                  required
-                  value={item.product_id || ''}
-                  onChange={(event) => selectProduct(index, Number(event.target.value))}
-                  className="min-w-0 rounded-lg border border-slate-300 px-2 py-2 text-sm"
-                >
-                  <option value="" disabled>Select product</option>
-                  {products.map((product) => (
-                    <option
-                      key={product.id}
-                      value={product.id}
-                      disabled={!product.is_active && product.id !== item.product_id}
-                    >
-                      {product.name}{product.is_active ? '' : ' (inactive)'}
-                    </option>
-                  ))}
-                  {!products.some((product) => product.id === item.product_id) && item.product_id > 0 && (
-                    <option value={item.product_id}>{item.product_name} (unavailable)</option>
-                  )}
-                </select>
+              <div key={item.rowKey} className="grid gap-2 rounded-xl border border-slate-200 p-3 sm:grid-cols-[minmax(0,1fr)_100px_125px_36px]">
+                <ProductPicker
+                  item={item}
+                  products={products}
+                  onSelect={(product) => selectProduct(index, product.id)}
+                  onClear={() => updateItem(index, {
+                    product_id: 0,
+                    product_name: '',
+                    unit_symbol: '',
+                    unit_allow_decimal: 0,
+                    selling_price: '0',
+                    gst_percent: 0,
+                  })}
+                />
                 <input
                   type="number"
                   required
-                  min="0.001"
-                  step={item.unit_allow_decimal ? 'any' : '1'}
+                  min={item.unit_allow_decimal ? '0.001' : '1'}
+                  step={item.unit_allow_decimal ? '0.001' : '1'}
                   aria-label="Quantity"
                   value={item.quantity}
                   onChange={(event) => updateItem(index, { quantity: event.target.value })}
@@ -186,6 +259,7 @@ export default function EditSaleModal({ sale, currencySymbol, onClose, onSaved }
             <button
               type="button"
               onClick={() => setItems((previous) => [...previous, {
+                rowKey: String(nextItemKey.current++),
                 product_id: 0,
                 quantity: '1',
                 selling_price: '0',
